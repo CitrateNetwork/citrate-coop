@@ -127,15 +127,19 @@ function recordContribution(
     require(!recorded[roundId][member], "double count");                // idempotent
     require(IKyc(kyc).isVerified(member), "not kyc");
     require(membership.isMember(member), "not member");                 // worker-member only
+    require(contributionsOpen, "window closed");                        // window-gated
+    require(dataQualityBps <= 10_000, "bad quality");                   // 0..1 in bps
+    require(computeMetered <= MAX_COMPUTE_PER_RECORD, "compute too large"); // 1e30 cap
 
     recorded[roundId][member] = true;
-    // NORMATIVE truncation order — matches PatronageLedger.recordContribution exactly.
+    // NORMATIVE truncation order: matches PatronageLedger.recordContribution exactly.
     // The data weight is folded into the quality bps FIRST, then applied to weighted compute.
     // (An earlier draft applied quality to compute first, then wData, which
-    // diverged from the deployed code by ~11% once wData ≠ 10_000; the code is authoritative.)
-    require(dataQualityBps <= 10_000, "bad quality");                   // 0..1 in bps
+    // diverged from the deployed code by ~11% once wData != 10_000; the code is authoritative.)
+    // dataQualityBps and wData are both uint16: widen BEFORE multiplying, or the product
+    // (up to 10_000 * 10_000 = 1e8 > 65_535) reverts under checked arithmetic.
     uint256 c = computeMetered * wCompute / 10_000;
-    uint256 wq = dataQualityBps * wData / 10_000;                       // quality × data-weight (truncated)
+    uint256 wq = uint256(dataQualityBps) * wData / 10_000;              // quality × data-weight (truncated)
     uint256 p = c * wq / 10_000;                                        // compute × quality, weighted
 
     uint256 y = coopYear();                                             // 0..4 (5-year program)
@@ -308,7 +312,7 @@ credits the balance above the accounted (`credited − claimed`) net into the pa
 > `notifyRevenue`; it is **wSALT/ERC-20 end-to-end**. A native-value transfer to the co-op would
 > revert, so the co-op may be set as owner only of **wSALT-denominated** rails (or a wrapping
 > adapter must sit in front). The actual intake is the ERC-20 `syncDirectRevenue()` (pull) and
-> `depositRevenue(amount)` (push) — an earlier draft of this section described a native-value
+> `depositRevenue(amount)` (push). An earlier draft of this section described a native-value
 > `receive()` design that was never implemented.
 
 ### 8.2 Rail B — x402 micropayments
