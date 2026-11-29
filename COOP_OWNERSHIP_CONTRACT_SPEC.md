@@ -63,7 +63,7 @@ Sources: [Corp Code §12200 (Justia)](https://law.justia.com/codes/california/co
         │  PatronageLedger — non-transferable units                   │
         │  • units = computeMetered × dataQuality  (relative to pool) │
         │  • drives PATRONAGE DIVIDEND (model revenue, pro-rata)      │
-        │  • drives CRP emission allocation (50M SALT, by-year)       │
+        │  • drives CRP allocation (pool terms TBD before launch)     │
         └─────────────────────────────────────────────────────────────┘
                           (work contributed; proportional)
 ```
@@ -82,7 +82,7 @@ salt basis").
 | **Share rate** = work via compute + data, scored on data quality balanced with FLOPs, *relative to the pool* | **Patronage unit** minted per round = `computeMetered × dataQuality` (= nat-federated `reward_weight`), with governance weights `wCompute/wData` to rebalance. "Relative to pool" is realized because *all* distributions are pro-rata `units[m]/totalUnits`. (§5) |
 | **Launch contribution allocation** | TBD before launch. No allocation or vesting entitlement is established by this engineering specification. |
 | **Launch reserve ratio** | TBD before launch. Model reserve parameters are experimental only. |
-| **Vesting** = linear, per-year cohort | Linear vest of each member's CRP grant over the cohort window (default 12 months from grant). (§6.2) |
+| **Vesting** = linear, per-year cohort | Linear vest of each member's CRP grant over the cohort window. Launch vesting terms are TBD before launch; the engineering model's window is a historical input, not a launch term. (§6.2) |
 | **Voting** = prevrandao setup + 1 vote/member, no-SALT, **SBT** with agentId/modelId registry; **delegation to a representative** | **CooperativeGovernor**: one-member-one-vote over MembershipSBT; **commit-reveal secret ballot** (the chain's `IPFSIncentivesV3` prevrandao pattern); **liquid-democracy delegation**; optional prevrandao **sortition** of a representative council. (§7) |
 | **Legal wrapper** = **California Cooperative Corporation** | Worker co-op (AB 816): worker-members ≥51% votes; community-investor approval-only lane; patronage dividends; Subchapter T. (§1, §11) |
 | **Revenue routing** = **on-chain**, with **x402** path + **fiat (Stripe/Plaid)** ramps | Three intake rails all converging on `notifyRevenue` → patronage dividend: (a) on-chain SALT (ModelRegistry/Marketplace owner-pay), (b) **x402** (`X402Facilitator`/`X402Paywall` → wSALT), (c) **fiat** (Stripe/Plaid → custodian → USDC → `StablecoinTreasury` → co-op). (§8) |
@@ -97,7 +97,7 @@ CitrateCooperativeFactory         deploys one co-op per project/model
         ├── MembershipSBT          ERC-5192 soulbound; 1/KYC-identity; agentId+modelId registry
         ├── PatronageLedger        non-transferable units; per-round + per-year accounting
         ├── ModelCooperative       core: state machine, treasury, revenue intake, dividend math
-        ├── ContributionRewardPool 50M SALT emission (10M/yr × 5), by-year alloc, linear vest, reserve skim
+        ├── ContributionRewardPool by-year alloc, linear vest, reserve skim (pool size and terms TBD before launch)
         ├── CooperativeGovernor    1-member-1-vote, commit-reveal ballot, delegation, sortition
         └── CooperativeFiatRamp    Stripe/Plaid attested fiat → wSALT → notifyRevenue (adapter)
 ```
