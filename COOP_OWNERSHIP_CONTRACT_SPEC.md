@@ -85,7 +85,7 @@ salt basis").
 | **Vesting** = linear, per-year cohort | Linear vest of each member's CRP grant over the cohort window (default 12 months from grant). (§6.2) |
 | **Voting** = prevrandao setup + 1 vote/member, no-SALT, **SBT** with agentId/modelId registry; **delegation to a representative** | **CooperativeGovernor**: one-member-one-vote over MembershipSBT; **commit-reveal secret ballot** (the chain's `IPFSIncentivesV3` prevrandao pattern); **liquid-democracy delegation**; optional prevrandao **sortition** of a representative council. (§7) |
 | **Legal wrapper** = **California Cooperative Corporation** | Worker co-op (AB 816): worker-members ≥51% votes; community-investor approval-only lane; patronage dividends; Subchapter T. (§1, §11) |
-| **Revenue routing** = **on-chain**, with **x402** path + **fiat (Stripe/Plaid)** ramps | Three intake rails all converging on `notifyRevenue` → patronage dividend: (a) on-chain SALT (ModelRegistry/Marketplace owner-pay), (b) **x402** (`X402Facilitator`/`X402Paywall` → wSALT), (c) **fiat** (Stripe/Plaid → custodian → USDC → `StablecoinTreasury` → co-op). (§8) |
+| **Revenue routing** = **on-chain**, with **x402** path + **fiat (Stripe/Plaid)** ramps | Three intake rails all converging on `PatronageLedger.creditRevenue` (through `ModelCooperative.depositRevenue` push or `syncDirectRevenue` pull) → patronage dividend: (a) on-chain SALT (ModelRegistry/Marketplace owner-pay), (b) **x402** (`X402Facilitator`/`X402Paywall` → wSALT), (c) **fiat** (Stripe/Plaid → custodian → USDC → `StablecoinTreasury` → co-op). (§8) |
 
 ---
 
@@ -99,7 +99,7 @@ CitrateCooperativeFactory         deploys one co-op per project/model
         ├── ModelCooperative       core: state machine, treasury, revenue intake, dividend math
         ├── ContributionRewardPool 50M SALT emission (10M/yr × 5), by-year alloc, linear vest, reserve skim
         ├── CooperativeGovernor    1-member-1-vote, commit-reveal ballot, delegation, sortition
-        └── CooperativeFiatRamp    Stripe/Plaid attested fiat → wSALT → notifyRevenue (adapter)
+        └── CooperativeFiatRamp    Stripe/Plaid attested fiat → wSALT → depositRevenue after holdPeriod (adapter)
 ```
 
 For v1 you may inline `PatronageLedger` into `ModelCooperative`. `MembershipSBT`, `CooperativeGovernor`,
@@ -127,17 +127,21 @@ function recordContribution(
 ) external onlyRole(SETTLER_ROLE) {
     require(roundMergedHash[roundId] != 0, "round not committed");      // provenance-bound (§5.1)
     require(!recorded[roundId][member], "double count");                // idempotent
+    require(contributionsOpen, "window closed");                        // window-gated
     require(IKyc(kyc).isVerified(member), "not kyc");
     require(membership.isMember(member), "not member");                 // worker-member only
-    require(contributionsOpen, "window closed");                        // window-gated
     require(dataQualityBps <= 10_000, "bad quality");                   // 0..1 in bps
     require(computeMetered <= MAX_COMPUTE_PER_RECORD, "compute too large"); // 1e30 cap
 
     recorded[roundId][member] = true;
-    // NORMATIVE truncation order: matches PatronageLedger.recordContribution exactly.
+    // NORMATIVE guard order and truncation order: match PatronageLedger.recordContribution
+    // exactly. (Illustrative elsewhere: the contract uses custom errors, currentYear and a
+    // 4-argument event; names, errors and the event differ from this sketch.)
     // The data weight is folded into the quality bps FIRST, then applied to weighted compute.
-    // (An earlier draft applied quality to compute first, then wData, which
-    // diverged from the deployed code by ~11% once wData != 10_000; the code is authoritative.)
+    // (An earlier draft applied quality to compute first, then wData. The two orders differ
+    // only by the truncation of wq, at most 1 bps of weighted quality: zero for many inputs,
+    // but a relative error of up to 1/wq, which is large at low quality values, for example
+    // about 11% at dataQualityBps = 9 with wData = 5_000. The code is authoritative.)
     // dataQualityBps and wData are both uint16: widen BEFORE multiplying, or the product
     // (up to 10_000 * 10_000 = 1e8 > 65_535) reverts under checked arithmetic.
     uint256 c = computeMetered * wCompute / 10_000;
@@ -297,17 +301,22 @@ owner-gated→roster-driven pattern).
 
 ## 8. Revenue routing — on-chain, x402, and fiat (Stripe/Plaid)
 
-All three rails converge on one entry point and one distribution (the patronage dividend):
+All three rails converge on one ledger entry point and one distribution (the patronage dividend).
+The co-op is wSALT/ERC-20 end-to-end; revenue enters through one of two ModelCooperative calls,
+both of which credit the ledger:
 
 ```solidity
-function notifyRevenue(uint256 amountWSalt) public;     // credits the patronage dividend accumulator
+function depositRevenue(uint256 amount) external;              // push: transferFrom, then ledger.creditRevenue
+function syncDirectRevenue() external returns (uint256);       // pull: credits balance above (credited − claimed)
+// PatronageLedger (COOP_ROLE only):
+function creditRevenue(uint256 amount) external;               // reverts NoUnits while totalUnits == 0 (SETL-M1)
 ```
 
-### 8.1 Rail A — On-chain SALT (works today, zero new wiring)
+### 8.1 Rail A: On-chain owner-pay (wSALT-denominated rails only)
 
 `ModelRegistry.requestInference` pays `model.owner`; `ModelMarketplace.purchaseAccess` pays
-`listing.owner` price−2.5%. **Set the co-op as the model/listing owner → revenue lands in the
-co-op's SALT balance**, and anyone then calls `ModelCooperative.syncDirectRevenue()`, which
+`listing.owner` price−2.5%. **Set the co-op as the model/listing owner of a wSALT-denominated rail →
+revenue lands in the co-op's wSALT balance**, and anyone then calls `ModelCooperative.syncDirectRevenue()`, which
 credits the balance above the accounted (`credited − claimed`) net into the patronage dividend.
 
 > **NORMATIVE:** `ModelCooperative` has **no** `receive()`/`fallback` and no
@@ -322,7 +331,7 @@ credits the balance above the accounted (`credited − claimed`) net into the pa
 `X402Facilitator.settlePayment` / `X402Paywall.verifyAndGrant` settle EIP-3009 signed authorizations
 through `wSALT.transferWithFeeAuthorization`, splitting **(net → provider, fee → treasury)**. Point the
 **provider** (or `treasury`) address at the co-op for the model's `resourceId` → per-call x402
-micropayments accrue to the co-op. This is the high-frequency machine-payment rail for agent/inference
+micropayments accrue to the co-op's wSALT balance, credited by `syncDirectRevenue()`. This is the high-frequency machine-payment rail for agent/inference
 traffic. Already on-chain; only the off-chain 402 gateway is operational glue.
 
 ### 8.3 Rail C — Fiat (Stripe cards + Plaid ACH) → on-chain
@@ -337,13 +346,15 @@ Buyer pays USD
                           │ converts USD→wSALT via ComputePricingOracle (saltPriceUsdCents, staleness-checked)
                           │ pulls/mints wSALT from a funded ramp treasury (or USDC via StablecoinTreasury.deposit)
                           ▼
-                  ModelCooperative.notifyRevenue(wSaltAmount)  → patronage dividend
+        CooperativeFiatRamp.release(ref)   (after holdPeriod; anyone may call)
+                          ▼
+                  ModelCooperative.depositRevenue(wSaltAmount)  → patronage dividend
 ```
 - **Reuses existing rails:** `StablecoinTreasury.deposit` (USDC accumulation, epoch revenue tracking)
   + `ComputePricingOracle` (USD↔SALT, BFT-quorum, staleness guard) + `BulkComputeGateway` pattern
   (stablecoin→credits) already exist. `CooperativeFiatRamp` is a thin adapter with an `ATTESTOR_ROLE`
   (the custodian's on-chain key) that turns a **signed Stripe/Plaid settlement webhook** into an
-  on-chain credit. ACH reversal window handled by a `holdPeriod` before `notifyRevenue` fires.
+  on-chain credit. ACH reversal window handled by a `holdPeriod` before `release` calls `depositRevenue`.
 - **Build:** the off-chain custodian service (Stripe/Plaid webhooks → signed attestation) + the
   `CooperativeFiatRamp` contract are the only net-new pieces; everything downstream exists.
 - **Compliance:** fiat ramp = money transmission surface → the custodian must be a licensed
@@ -361,11 +372,13 @@ mapping(address => uint256) public dividendDebt;
 mapping(address => uint256) public pendingDividend;
 uint256 constant ACC = 1e18;
 
-function notifyRevenue(uint256 amt) public {
-    require(state == Active || state == WindingDown, "not earning");
-    if (totalUnits == 0) { unallocated += amt; }      // pre-patronage revenue buffered
-    else { accDividendPerUnit += amt * ACC / totalUnits; }
-    emit RevenueReceived(amt);
+// PatronageLedger.creditRevenue, called by ModelCooperative.depositRevenue / syncDirectRevenue
+// (which require state Active or WindingDown). There is no pre-patronage buffer: crediting
+// before any units exist reverts (SETL-M1), so the caller retries once a round's units exist.
+function creditRevenue(uint256 amt) external onlyRole(COOP_ROLE) {
+    if (totalUnits == 0) revert NoUnits();
+    totalRevenueCredited += amt;
+    accDividendPerUnit += amt * ACC / totalUnits;
 }
 // NORMATIVE: dividendDebt is stored PRE-division (units × accDividendPerUnit), NOT post-division.
 // Storing it post-division (units × acc / ACC) lets floor(a) − floor(b) exceed floor(a − b) by up
@@ -411,14 +424,14 @@ Forming ──(governor.activate; co-op set as ModelRegistry owner)──► Act
 2. **One member, one vote; one SBT per KYC identity** (AB 816 democratic control; Sybil-proof).
 3. **Worker-majority:** worker-members always ≥51% of total votes (enforced on mint / class change).
 4. **Patronage conservation:** `Σ units == totalUnits`; `Σ yearUnits[y] == yearTotalUnits[y]`.
-5. **Revenue conservation:** every wei via `notifyRevenue` ∈ {unallocated, accumulator, pending, claimed}; never lost/double-counted.
+5. **Revenue conservation:** every wei via `creditRevenue` ∈ {accumulator, pending, claimed}; never lost/double-counted.
 6. **CRP conservation:** `Σ grants_y + cohortReserveTaken[y] ≤ ANNUAL`; total emitted ≤ the configured model cap (launch cap TBD); unvested forfeits return to pool.
 7. **No retroactive dividends / CRP:** settle-before-mutate; vesting monotonic.
 8. **Provenance binding:** patronage mints only against a committed `roundMergedHash`.
 9. **KYC fail-closed:** unverified/revoked cannot hold SBT, mint patronage, or claim.
 10. **Capital-return cap:** any community-investor capital return ≤15%/fiscal year (AB 816 / CA cap).
 11. **Pull-only, CEI, nonReentrant** on all value moves; **governance+timelock** on privileged ops; `SETTLER_ROLE` limited to commitRound + recordContribution.
-12. **Fiat-ramp safety:** `holdPeriod` ≥ ACH-return window before `notifyRevenue`; chargebacks hit ramp reserve, never clawback distributed dividends.
+12. **Fiat-ramp safety:** `holdPeriod` ≥ ACH-return window before `depositRevenue`; chargebacks hit ramp reserve, never clawback distributed dividends.
 
 ---
 
@@ -473,7 +486,7 @@ revenue Rails A/B). WP-7 needs the MSB custodian. WP-8 is the join with the fede
    `merged_hash` → coordinator `commitRound` + `recordContribution` (patronage = compute×quality). Same
    weights pay immediate SALT via `LearningCycleManager`; **and** accrue CRP year-Y allocation.
 4. Governor `activate`s; model published + listed. Revenue flows in via Rail A (on-chain), Rail B
-   (x402), Rail C (Stripe/Plaid). All → `notifyRevenue` → patronage dividend.
+   (x402), Rail C (Stripe/Plaid). All → `depositRevenue` / `syncDirectRevenue` → `creditRevenue` → patronage dividend.
 5. Members `claimDividend()` (residual revenue) + `claimCRP()` (vested emission), KYC re-checked.
    Governance (1-vote, delegable) steers price/upgrades/adapters and spends reserve to fund the next
    round — the flywheel. Worker-members hold ≥51% control throughout.
